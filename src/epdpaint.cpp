@@ -25,7 +25,6 @@
  */
 
 #include <arduino.h>
-#include "graphics.h"
 #include "epdpaint.h"
 
 unsigned char image[WIDTH/8*HEIGHT];

@@ -13,14 +13,12 @@
 #include <ArduinoJson.h>
 #include "EPD_3in52.h"
 #include "epdpaint.h"
-#include "graphics.h"
+#include "u8g2_epd.h"
 #include "credentials.h"
 
 #include "global.h"
 #include "main.h"
 
-#define COLORED     0
-#define UNCOLORED   1
 
 #define NEWS_URL        "https://feeds.bbci.co.uk/news/rss.xml"
 #define GEO_URL         "http://ip-api.com/json/?fields=status,city,lat,lon"
@@ -382,16 +380,93 @@ void ShowScreen(void)
     epd.refresh();
 }
 
-void PutStrCentred(const char *s, int cx, int y)
+// ----------------------------------------------------------------------------
+// Screen layout, drawn with U8g2 then copied into the e-paper frame buffer
+// ----------------------------------------------------------------------------
+
+#define FONT_BODY       u8g2_font_timR14_tf
+#define FONT_LABEL      u8g2_font_timR12_tf        //small labels above or beside values
+#define FONT_BIG        u8g2_font_logisoso32_tf     //current temperature
+#define DEG             "\xC2\xB0"                  //UTF-8 degree sign, in the _tf fonts
+
+enum {TEXT_LEFT, TEXT_CENTRE, TEXT_RIGHT};
+
+U8G2_EPD gfx;
+
+//one line of text with its left edge, centre or right edge at x and its top at y
+void Text(const char *s, const uint8_t *font, int x, int y, int anchor=TEXT_LEFT)
 {
-    setxy(cx-linewidth((char *)s)/2, y);
-    putstr((char *)s);
+    gfx.setFont(font);
+    if (anchor==TEXT_CENTRE) x-=gfx.getUTF8Width(s)/2;
+    else if (anchor==TEXT_RIGHT) x-=gfx.getUTF8Width(s);
+    gfx.drawUTF8(x, y, s);
 }
 
-void PutStrRight(const char *s, int rx, int y)
+//distance between lines of text in font
+int LineHeight(const uint8_t *font)
 {
-    setxy(rx-linewidth((char *)s), y);
-    putstr((char *)s);
+    gfx.setFont(font);
+    return gfx.getAscent()-gfx.getDescent()+2;
+}
+
+//word wrap ASCII text s into width w, at most maxlines lines from top y,
+//ending with ... if it doesn't all fit; returns the number of lines drawn
+int WrapText(const char *s, const uint8_t *font, int x, int y, int w, int maxlines)
+{
+    char line[TITLE_LEN+4];
+    int n=0, fit, end, lineh=LineHeight(font);
+
+    gfx.setFont(font);
+    while (*s==' ') s++;
+    while (*s && n<maxlines)
+    {
+        //longest run of whole words that fits
+        fit=0;
+        end=0;
+        while (s[end])
+        {
+            while (s[end] && s[end]!=' ') end++;
+            memcpy(line, s, end);
+            line[end]=0;
+            if (gfx.getUTF8Width(line)>w) break;
+            fit=end;
+            while (s[end]==' ') end++;
+        }
+        //a single word wider than the line is split
+        if (fit==0)
+        {
+            for (fit=1; s[fit] && s[fit]!=' '; fit++)
+            {
+                memcpy(line, s, fit+1);
+                line[fit+1]=0;
+                if (gfx.getUTF8Width(line)>w) break;
+            }
+        }
+        memcpy(line, s, fit);
+        line[fit]=0;
+        s+=fit;
+        while (*s==' ') s++;
+
+        //out of lines with text left over, so trim to make room for ...
+        if (n==maxlines-1 && *s)
+        {
+            strcat(line, "...");
+            while (fit>0 && gfx.getUTF8Width(line)>w)
+            {
+                line[--fit]=0;
+                strcat(line, "...");
+            }
+        }
+        gfx.drawUTF8(x, y+n*lineh, line);
+        n++;
+    }
+    return n;
+}
+
+void FormatTemp(char *buf, int len, float t)
+{
+    snprintf(buf, len, "%.0f", t);
+    if (strcmp(buf, "-0")==0) strlcpy(buf, "0", len);
 }
 
 #ifdef LILIGO
@@ -417,138 +492,96 @@ void ReadBattery(void)
 }
 
 //zigzag lightning bolt through the battery body at x,y, shifted dx to thicken it
-void DrawBolt(int x, int y, int dx, int colored)
+void DrawBolt(int x, int y, int dx)
 {
-    DrawLine(x+12+dx, y-3, x+7+dx, y+5, colored);
-    DrawLine(x+7+dx, y+5, x+13+dx, y+4, colored);
-    DrawLine(x+13+dx, y+4, x+8+dx, y+BATT_H+2, colored);
+    gfx.drawLine(x+12+dx, y-3, x+7+dx, y+5);
+    gfx.drawLine(x+7+dx, y+5, x+13+dx, y+4);
+    gfx.drawLine(x+13+dx, y+4, x+8+dx, y+BATT_H+2);
 }
 
-//battery symbol ending at rx: charge level fill, or a charging bolt on USB; returns the left edge
+//battery symbol ending at rx, centred on a line of body text at y: charge level fill,
+//or a charging bolt on USB; returns the left edge
 int DrawBattery(int rx, int y)
 {
-    int x, dx;
+    int x, dx, fill;
 
+    gfx.setFont(FONT_BODY);
     x=rx-BATT_W-2;      //body + nub
-    y-=1;
-    DrawRectangle(x, y, x+BATT_W-1, y+BATT_H-1, COLORED);
-    DrawFilledRectangle(x+BATT_W, y+3, x+BATT_W+1, y+BATT_H-4, COLORED);
+    y+=(gfx.getAscent()-BATT_H)/2;
+    gfx.drawFrame(x, y, BATT_W, BATT_H);
+    gfx.drawBox(x+BATT_W, y+3, 2, BATT_H-6);
     if (battusb)
     {
-        for (dx=-2; dx<=3; dx++) DrawBolt(x, y, dx, UNCOLORED);    //white margin cut into the outline
-        for (dx=0; dx<=1; dx++) DrawBolt(x, y, dx, COLORED);
+        gfx.setDrawColor(0);    //white margin cut into the outline
+        for (dx=-2; dx<=3; dx++) DrawBolt(x, y, dx);
+        gfx.setDrawColor(1);
+        for (dx=0; dx<=1; dx++) DrawBolt(x, y, dx);
     }
-    else if (battpct>0) DrawFilledRectangle(x+2, y+2, x+2+(BATT_W-5)*battpct/100, y+BATT_H-3, COLORED);
+    else
+    {
+        fill=(BATT_W-4)*battpct/100;
+        if (fill>0) gfx.drawBox(x+2, y+2, fill, BATT_H-4);
+    }
     return x;
 }
 #endif
 
 void DrawHeadlines(int count)
 {
-    char buf[256];
-    char *p;
-    int i, y, lines, lineh;
+    const int lineh=LineHeight(FONT_BODY);
+    int i, y, lines;
 
-    setfont(14,5);
-    lineh=14+linespacing;
-    setxy(0,4);
-    putstr((char *)"BBC News");
+    Text("BBC News", FONT_BODY, 0, 5);
 #ifdef LILIGO
-    PutStrRight(fetchtime, DrawBattery(SPLIT_X-4, 4)-8, 4);
+    Text(fetchtime, FONT_BODY, DrawBattery(SPLIT_X-4, 5)-8, 5, TEXT_RIGHT);
 #else
-    PutStrRight(fetchtime, SPLIT_X-4, 4);
+    Text(fetchtime, FONT_BODY, SPLIT_X-4, 5, TEXT_RIGHT);
 #endif
 
     if (count==0)
     {
-        PutStrCentred("Unavailable", SPLIT_X/2, (HEADER_H+HEATING_Y)/2-7);
+        Text("Unavailable", FONT_BODY, SPLIT_X/2, (HEADER_H+HEATING_Y-lineh)/2, TEXT_CENTRE);
         return;
     }
 
-    //wrap within the left panel, restore full width afterwards
-    _width=SPLIT_X-4;
-    wordwrap=0;
-    align=ALIGN_LEFT;
-    y=HEADER_H+8;
+    //word wrap within the left panel, cut off with ... if it would run into the heating section
+    y=HEADER_H+5;
     for (i=0; i<count && y+lineh<=HEATING_Y-4; i++)
     {
-        wrap(headlines[i], buf);
-        //cut off any lines that would run into the heating section
-        lines=(HEATING_Y-4-y)/lineh;
-        for (p=buf; *p!=0; p++)
-        {
-            if (*p==13 && --lines==0) {*p=0; break;}
-        }
-        setxy(0,y);
-        putstr(buf);
-        y=yp+lineh+8; //yp is top of last line drawn
-        if (i<count-1) DrawHorizontalLine(0, y-5, SPLIT_X, COLORED);
+        lines=WrapText(headlines[i], FONT_BODY, 0, y, SPLIT_X-4, (HEATING_Y-4-y)/lineh);
+        y+=lines*lineh+6;
+        if (i<count-1) gfx.drawHLine(0, y-5, SPLIT_X);
     }
-    _width=WIDTH;
-    wordwrap=1;
-}
-
-void FormatTemp(char *buf, int len, float t)
-{
-    snprintf(buf, len, "%.0f", t);
-    if (strcmp(buf, "-0")==0) strlcpy(buf, "0", len);
-}
-
-#define DEG_W 7     //width of small degree symbol
-
-//number then degree symbol and C at the current position, normal size
-void PutTempSmall(char *num, int y)
-{
-    putstr(num);
-    DrawCircle(xp+3, y+3, 2, COLORED);
-    setxy(xp+DEG_W, y);
-    putstr((char *)"C");
 }
 
 void DrawReading(const char *label, const char *value, int y)
 {
-    setfont(14,6);
-    PutStrCentred(label, WEATHER_CX, y);
-    setfont(14,5);
-    PutStrCentred(value, WEATHER_CX, y+15);
+    Text(label, FONT_LABEL, WEATHER_CX, y, TEXT_CENTRE);
+    Text(value, FONT_BODY, WEATHER_CX, y+14, TEXT_CENTRE);
 }
 
 void DrawWeather(void)
 {
-    char buf[16];
-    int i, x, y, w;
+    char buf[32], lo[8], hi[8];
+    int y;
 
-    setfont(14,5);
-    PutStrCentred(weather.place, WEATHER_CX, 4);
+    Text(weather.place, FONT_BODY, WEATHER_CX, 5, TEXT_CENTRE);
 
     if (!weather.ok)
     {
-        PutStrCentred("Unavailable", WEATHER_CX, HEIGHT/2-7);
+        Text("Unavailable", FONT_BODY, WEATHER_CX, HEIGHT/2-6, TEXT_CENTRE);
         return;
     }
 
-    //big temperature, 3x magnified, with a drawn degree symbol
-    FormatTemp(buf, sizeof(buf), weather.temp);
-    w=3*linewidth(buf)+12+3*linewidth((char *)"C");
-    x=WEATHER_CX-w/2;
-    y=HEADER_H+5;
-    setxy(x,y);
-    for (i=0; buf[i]!=0; i++) disp_putc_big(buf[i], 3);
-    DrawCircle(xp+5, y+5, 4, COLORED);
-    DrawCircle(xp+5, y+5, 3, COLORED);
-    setxy(xp+12, y);
-    disp_putc_big('C', 3);
+    //big current temperature, 24h min - max below
+    FormatTemp(lo, sizeof(lo), weather.temp);
+    snprintf(buf, sizeof(buf), "%s" DEG "C", lo);
+    Text(buf, FONT_BIG, WEATHER_CX, HEADER_H+7, TEXT_CENTRE);
 
-    //24h min - max below, each with a small drawn degree symbol
-    char buf2[16];
-    FormatTemp(buf, sizeof(buf), weather.tmin);
-    FormatTemp(buf2, sizeof(buf2), weather.tmax);
-    w=linewidth(buf)+linewidth((char *)" - ")+linewidth(buf2)+2*(DEG_W+linewidth((char *)"C"));
-    y+=45;
-    setxy(WEATHER_CX-w/2, y);
-    PutTempSmall(buf, y);
-    putstr((char *)" - ");
-    PutTempSmall(buf2, y);
+    FormatTemp(lo, sizeof(lo), weather.tmin);
+    FormatTemp(hi, sizeof(hi), weather.tmax);
+    snprintf(buf, sizeof(buf), "%s" DEG "C - %s" DEG "C", lo, hi);
+    Text(buf, FONT_BODY, WEATHER_CX, HEADER_H+50, TEXT_CENTRE);
 
     //narrow panel, so label above value
     y=HEADER_H+78;
@@ -564,7 +597,7 @@ void DrawWeather(void)
     if (strcmp(weather.raintype, "No rain")!=0)
     {
         snprintf(buf, sizeof(buf), "%d%%", weather.rain);
-        PutStrCentred(buf, WEATHER_CX, y+30);
+        Text(buf, FONT_BODY, WEATHER_CX, y+30, TEXT_CENTRE);
     }
 }
 
@@ -573,71 +606,65 @@ void DrawHeatCell(const char *label, float value, const char *fmt, bool deg, int
 {
     char buf[16];
 
-    setfont(14,6);
-    setxy(x0,y);
-    putstr((char *)label);
-    setfont(14,5);
-    if (isnan(value)) {PutStrRight("--", x1, y); return;}
-    snprintf(buf, sizeof(buf), fmt, value);
-    if (!deg) {PutStrRight(buf, x1, y); return;}
-    setxy(x1-linewidth(buf)-DEG_W-linewidth((char *)"C"), y);
-    PutTempSmall(buf, y);
+    Text(label, FONT_LABEL, x0, y+2);
+    if (isnan(value)) strlcpy(buf, "--", sizeof(buf));
+    else
+    {
+        snprintf(buf, sizeof(buf), fmt, value);
+        if (deg) strlcat(buf, DEG "C", sizeof(buf));
+    }
+    Text(buf, FONT_BODY, x1, y, TEXT_RIGHT);
 }
 
 void DrawHeating(void)
 {
     const int y=HEATING_Y+20, mid=SPLIT_X/2;
 
-    DrawHorizontalLine(0, HEATING_Y-2, SPLIT_X, COLORED);
-    DrawHorizontalLine(0, HEATING_Y-1, SPLIT_X, COLORED);
-    setfont(14,5);
-    setxy(0, HEATING_Y+2);
-    putstr((char *)"Heating");
+    gfx.drawHLine(0, HEATING_Y-2, SPLIT_X);
+    gfx.drawHLine(0, HEATING_Y-1, SPLIT_X);
+    Text("Heating", FONT_BODY, 0, HEATING_Y+3);
 
     if (!heating.ok)
     {
-        PutStrRight("Unavailable", SPLIT_X-4, HEATING_Y+2);
+        Text("Unavailable", FONT_BODY, SPLIT_X-4, HEATING_Y+3, TEXT_RIGHT);
         return;
     }
 
     DrawHeatCell("Room Temp", heating.room, "%.1f", true, 0, mid-8, y);
     DrawHeatCell("HW Temp", heating.hw, "%.1f", true, mid+4, SPLIT_X-4, y);
-    setfont(14,6);
-    setxy(0, y+18);
-    putstr((char *)"Status");
-    setfont(14,5);
-    PutStrRight(heating.state, mid-8, y+18);
+    Text("Status", FONT_LABEL, 0, y+20);
+    Text(heating.state, FONT_BODY, mid-8, y+18, TEXT_RIGHT);
     DrawHeatCell("Pressure", heating.press, "%.1f bar", false, mid+4, SPLIT_X-4, y+18);
+}
+
+//empty the screen ready for a new layout, text positioned by its top
+void NewScreen(void)
+{
+    gfx.clearBuffer();
+    gfx.setDrawColor(1);
+    gfx.setFontMode(1);     //transparent text background
+    gfx.setFontPosTop();
 }
 
 void DrawScreen(int count)
 {
-    Clear(UNCOLORED);
-    colour=COLORED;
-    backcolour=UNCOLORED;
-    autofontsize=0;
-    align=ALIGN_LEFT;
-    valign=VALIGN_TOP;
-
+    NewScreen();
     DrawHeadlines(count);
     DrawHeating();
     DrawWeather();
 
-    DrawHorizontalLine(0, HEADER_H-2, WIDTH, COLORED);
-    DrawHorizontalLine(0, HEADER_H-1, WIDTH, COLORED);
-    DrawVerticalLine(SPLIT_X, 0, HEIGHT, COLORED);
+    gfx.drawHLine(0, HEADER_H-2, WIDTH);
+    gfx.drawHLine(0, HEADER_H-1, WIDTH);
+    gfx.drawVLine(SPLIT_X, 0, HEIGHT);
+    gfx.ToFrameBuffer();
 }
 
 void DrawMessage(const char *msg)
 {
-    Clear(UNCOLORED);
-    setfont(14,5);
-    colour=COLORED;
-    backcolour=UNCOLORED;
-    autofontsize=0;
-    align=ALIGN_CENTRE;
-    valign=VALIGN_CENTRE;
-    putstr_align((char *)msg);
+    NewScreen();
+    gfx.setFont(FONT_BODY);
+    Text(msg, FONT_BODY, WIDTH/2, (HEIGHT-gfx.getAscent())/2, TEXT_CENTRE);
+    gfx.ToFrameBuffer();
 }
 
 // ----------------------------------------------------------------------------

@@ -33,6 +33,14 @@
 #define ROTATE_180          2
 #define ROTATE_270          3
 
+// Logical screen size after ROTATE_90 (the panel itself is HEIGHT x WIDTH)
+#define WIDTH               360
+#define HEIGHT              240
+
+// Values for the colored argument
+#define COLORED             0       //black
+#define UNCOLORED           1       //white
+
 // Color inverse. 1 or 0 = set or reset a bit if set a colored pixel
 #define IF_INVERT_COLOR     1
 
