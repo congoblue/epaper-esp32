@@ -40,7 +40,8 @@
 #define HEATING_Y       184                 //top of heating section, below headlines
 
 #ifndef HEATING_URL
-#define HEATING_URL     "http://192.168.1.240:8080/data"    //ebusd JSON
+//#define HEATING_URL     "http://192.168.1.240:8080/data"    //ebusd JSON
+#define HEATING_URL     "http://local.congoblue.me:8888/data"    //ebusd JSON
 #endif
 
 // LATITUDE, LONGITUDE and LOCATION_NAME can be defined in credentials.h,
@@ -352,7 +353,9 @@ bool FetchWeather(void)
     weather.rain=max(rain[0] | 0, rain[1] | 0); //next 60 mins spans this hour and the next
     weather.raintype=RainType(max(code[0] | 0, code[1] | 0)); //higher code is the worse weather
     weather.ok=true;
-    Serial.printf("%s: %.1fC (%.0f-%.0f), %.0fmph, %.0fhPa, %s %d%%\r\n", weather.place, weather.temp, weather.tmin, weather.tmax, weather.wind, weather.pressure, weather.raintype, weather.rain);
+    Serial.printf("%s: %.1fC (%.0f-%.0f), %.0fmph, %.0fhPa, %s", weather.place, weather.temp, weather.tmin, weather.tmax, weather.wind, weather.pressure, weather.raintype);
+    if (strcmp(weather.raintype, "No rain")!=0) Serial.printf(" %d%%", weather.rain);
+    Serial.println();
     return true;
 }
 
@@ -501,8 +504,11 @@ void DrawWeather(void)
 
     y+=44;
     DrawReading("Rain 1hr", weather.raintype, y);
-    snprintf(buf, sizeof(buf), "%d%%", weather.rain);
-    PutStrCentred(buf, WEATHER_CX, y+30);
+    if (strcmp(weather.raintype, "No rain")!=0)
+    {
+        snprintf(buf, sizeof(buf), "%d%%", weather.rain);
+        PutStrCentred(buf, WEATHER_CX, y+30);
+    }
 }
 
 //label at x0, value right aligned to x1, value NAN shows as --
@@ -600,6 +606,7 @@ void setup() {
     int count=0;
 
     Serial.begin(115200);
+    delay(2000); // give native USB CDC time to re-enumerate so boot output is not lost
     Serial.println("-BOOT-");
 
     if (epd.Init() != 0) {
