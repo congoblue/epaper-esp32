@@ -384,8 +384,8 @@ void ShowScreen(void)
 // Screen layout, drawn with U8g2 then copied into the e-paper frame buffer
 // ----------------------------------------------------------------------------
 
-#define FONT_BODY       u8g2_font_timR14_tf
-#define FONT_LABEL      u8g2_font_timR12_tf        //small labels above or beside values
+#define FONT_BODY       u8g2_font_bytesize_tf
+#define FONT_LABEL      u8g2_font_sonicmania_tr        //small labels above or beside values
 #define FONT_BIG        u8g2_font_logisoso32_tf     //current temperature
 #define DEG             "\xC2\xB0"                  //UTF-8 degree sign, in the _tf fonts
 
@@ -630,8 +630,8 @@ void DrawHeating(void)
         return;
     }
 
-    DrawHeatCell("Room Temp", heating.room, "%.1f", true, 0, mid-8, y);
-    DrawHeatCell("HW Temp", heating.hw, "%.1f", true, mid+4, SPLIT_X-4, y);
+    DrawHeatCell("Room", heating.room, "%.1f", true, 0, mid-8, y);
+    DrawHeatCell("HW", heating.hw, "%.1f", true, mid+4, SPLIT_X-4, y);
     Text("Status", FONT_LABEL, 0, y+20);
     Text(heating.state, FONT_BODY, mid-8, y+18, TEXT_RIGHT);
     DrawHeatCell("Pressure", heating.press, "%.1f bar", false, mid+4, SPLIT_X-4, y+18);
