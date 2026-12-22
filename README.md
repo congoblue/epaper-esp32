@@ -13,6 +13,9 @@ E-Paper drive code is taken from Wavehare's sample code (see link below).
 
 IO pins are defined in global.h
 
+Pic shows the wiring for ESP32-S2 Saola using the cabling supplied with the screen - grey is 3v3 and brown is 0V
+![Image of news screen](/wiring.jpg)
+
 You need to provide a file "credentials.h" which gives your wifi login details.
 
     #define SSID "Your_SSID" 
