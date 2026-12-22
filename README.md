@@ -6,8 +6,7 @@ could be used to show anything that's on the internet.
 
 ![Image of news screen](/news.jpg)
 
-I'm using an ESP32-S2 Saola board as I happened to have one lying around but with
-a bit of modification to the IO pins it should work with any ESP32 board.
+I'm using a Liligo T7-S3 for its very low power sleep - previous version had an ESP32-S2 Saola board as I happened to have one lying around, but that has a high standby current so no good for battery operation. With a bit of modification to the IO pins it should work with any ESP32 board.
 
 E-Paper drive code is taken from Wavehare's sample code (see link below).
 

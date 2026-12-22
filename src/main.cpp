@@ -30,7 +30,8 @@
 #define NUM_HEADLINES   3
 #define TITLE_LEN       160
 #define WIFI_TIMEOUT_MS 20000
-#define REFRESH_US      (30ULL*60*1000000)  //30 mins
+#define REFRESH_US      (15ULL*60*1000000)  //15 mins
+//#define REFRESH_US      (1ULL*60*1000000)  //30 mins
 #define RETRY_US        (5ULL*60*1000000)   //5 mins after a failure
 
 // screen layout (rotated, WIDTH x HEIGHT)
@@ -40,8 +41,7 @@
 #define HEATING_Y       184                 //top of heating section, below headlines
 
 #ifndef HEATING_URL
-//#define HEATING_URL     "http://192.168.1.240:8080/data"    //ebusd JSON
-#define HEATING_URL     "http://local.congoblue.me:8888/data"    //ebusd JSON
+#define HEATING_URL     "http://192.168.1.240:8080/data"    //ebusd JSON
 #endif
 
 // LATITUDE, LONGITUDE and LOCATION_NAME can be defined in credentials.h,
@@ -653,6 +653,7 @@ void Sleep(uint64_t us)
     Serial.flush();
 #ifdef LILIGO
     //park the display pins so nothing floats or back-powers the panel, held through sleep
+    SPI.endTransaction();       //IfInit leaves a transaction open, which holds the bus lock SPI.end() waits for
     SPI.end();
     pinMode(SCK, OUTPUT);   digitalWrite(SCK, LOW);
     pinMode(MOSI, OUTPUT);  digitalWrite(MOSI, LOW);
@@ -662,12 +663,8 @@ void Sleep(uint64_t us)
     digitalWrite(PWR_PIN, LOW); //cut panel power if wired, the image is retained
     for (int pin : {SCK, MOSI, CS, DC, RST, PWR_PIN}) gpio_hold_en((gpio_num_t)pin);
     gpio_deep_sleep_hold_en();
-
-    //only the RTC timer stays powered, nothing is kept in RTC memory
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_OFF);
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_SLOW_MEM, ESP_PD_OPTION_OFF);
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_FAST_MEM, ESP_PD_OPTION_OFF);
-    esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
+    //power domains are left on auto: IDF already powers down everything the timer wakeup doesn't need,
+    //and forcing RTC fast mem off loses the wake stub so the S3 never comes back
 #endif
     esp_sleep_enable_timer_wakeup(us);
     esp_deep_sleep_start();
@@ -682,7 +679,7 @@ void setup() {
 
     Serial.begin(115200);
     delay(2000); // give native USB CDC time to re-enumerate so boot output is not lost
-    Serial.println("-BOOT-");
+    Serial.printf("-BOOT- reset %d, wake %d\r\n", (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
 #ifdef LILIGO
     ReadBattery();
 #endif
