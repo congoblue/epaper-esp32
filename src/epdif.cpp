@@ -53,6 +53,11 @@ void EpdIf::SpiTransfer(unsigned char data) {
 }
 
 int EpdIf::IfInit(void) {
+#ifdef LILIGO
+    //release the pin holds set before deep sleep
+    gpio_deep_sleep_hold_dis();
+    for (int pin : {SCK, MOSI, CS_PIN, DC_PIN, RST_PIN, PWR_PIN}) gpio_hold_dis((gpio_num_t)pin);
+#endif
     pinMode(CS_PIN, OUTPUT);
     pinMode(RST_PIN, OUTPUT);
     pinMode(DC_PIN, OUTPUT);

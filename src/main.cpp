@@ -60,6 +60,10 @@ Epd epd;
 
 char headlines[NUM_HEADLINES][TITLE_LEN];
 char fetchtime[16];     //empty if time sync failed
+#ifdef LILIGO
+int battpct;            //battery charge 0-100
+bool battusb;           //true if on USB power (voltage above a full battery)
+#endif
 
 struct {
     bool ok;
@@ -390,6 +394,55 @@ void PutStrRight(const char *s, int rx, int y)
     putstr((char *)s);
 }
 
+#ifdef LILIGO
+#define BATT_ADC_PIN    2       //T7-S3 battery voltage, through a 1:2 divider
+#define BATT_EMPTY_MV   3300
+#define BATT_FULL_MV    4200
+#define BATT_USB_MV     4200    //above this assume USB power
+#define BATT_W          20      //battery body, excluding the terminal nub
+#define BATT_H          10
+
+//read before WiFi starts, so the radio load doesn't pull the voltage down
+void ReadBattery(void)
+{
+    uint32_t mv=0;
+    int i;
+
+    analogSetPinAttenuation(BATT_ADC_PIN, ADC_11db);
+    for (i=0; i<16; i++) mv+=analogReadMilliVolts(BATT_ADC_PIN);
+    mv=mv*2/16;
+    battusb=(mv>BATT_USB_MV);
+    battpct=constrain(((int)mv-BATT_EMPTY_MV)*100/(BATT_FULL_MV-BATT_EMPTY_MV), 0, 100);
+    Serial.printf("Battery %umV, %d%%\r\n", (unsigned int)mv, battpct);
+}
+
+//zigzag lightning bolt through the battery body at x,y, shifted dx to thicken it
+void DrawBolt(int x, int y, int dx, int colored)
+{
+    DrawLine(x+12+dx, y-3, x+7+dx, y+5, colored);
+    DrawLine(x+7+dx, y+5, x+13+dx, y+4, colored);
+    DrawLine(x+13+dx, y+4, x+8+dx, y+BATT_H+2, colored);
+}
+
+//battery symbol ending at rx: charge level fill, or a charging bolt on USB; returns the left edge
+int DrawBattery(int rx, int y)
+{
+    int x, dx;
+
+    x=rx-BATT_W-2;      //body + nub
+    y-=1;
+    DrawRectangle(x, y, x+BATT_W-1, y+BATT_H-1, COLORED);
+    DrawFilledRectangle(x+BATT_W, y+3, x+BATT_W+1, y+BATT_H-4, COLORED);
+    if (battusb)
+    {
+        for (dx=-2; dx<=3; dx++) DrawBolt(x, y, dx, UNCOLORED);    //white margin cut into the outline
+        for (dx=0; dx<=1; dx++) DrawBolt(x, y, dx, COLORED);
+    }
+    else if (battpct>0) DrawFilledRectangle(x+2, y+2, x+2+(BATT_W-5)*battpct/100, y+BATT_H-3, COLORED);
+    return x;
+}
+#endif
+
 void DrawHeadlines(int count)
 {
     char buf[256];
@@ -400,7 +453,11 @@ void DrawHeadlines(int count)
     lineh=14+linespacing;
     setxy(0,4);
     putstr((char *)"BBC News");
+#ifdef LILIGO
+    PutStrRight(fetchtime, DrawBattery(SPLIT_X-4, 4)-8, 4);
+#else
     PutStrRight(fetchtime, SPLIT_X-4, 4);
+#endif
 
     if (count==0)
     {
@@ -594,6 +651,24 @@ void Sleep(uint64_t us)
     epd.sleep();
     Serial.printf("Sleeping for %u mins\r\n", (unsigned int)(us/60000000ULL));
     Serial.flush();
+#ifdef LILIGO
+    //park the display pins so nothing floats or back-powers the panel, held through sleep
+    SPI.end();
+    pinMode(SCK, OUTPUT);   digitalWrite(SCK, LOW);
+    pinMode(MOSI, OUTPUT);  digitalWrite(MOSI, LOW);
+    digitalWrite(CS, HIGH);     //deselected
+    digitalWrite(DC, LOW);
+    digitalWrite(RST, HIGH);    //low would reset/wake the controller
+    digitalWrite(PWR_PIN, LOW); //cut panel power if wired, the image is retained
+    for (int pin : {SCK, MOSI, CS, DC, RST, PWR_PIN}) gpio_hold_en((gpio_num_t)pin);
+    gpio_deep_sleep_hold_en();
+
+    //only the RTC timer stays powered, nothing is kept in RTC memory
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_OFF);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_SLOW_MEM, ESP_PD_OPTION_OFF);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_FAST_MEM, ESP_PD_OPTION_OFF);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
+#endif
     esp_sleep_enable_timer_wakeup(us);
     esp_deep_sleep_start();
 }
@@ -608,6 +683,9 @@ void setup() {
     Serial.begin(115200);
     delay(2000); // give native USB CDC time to re-enumerate so boot output is not lost
     Serial.println("-BOOT-");
+#ifdef LILIGO
+    ReadBattery();
+#endif
 
     if (epd.Init() != 0) {
         Serial.println("e-Paper init failed");

@@ -127,15 +127,19 @@ void DrawLine(int x0, int y0, int x1, int y1, int colored) {
     int dy = y1 - y0 <= 0 ? y1 - y0 : y0 - y1;
     int sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
+    int e2;
 
-    while((x0 != x1) && (y0 != y1)) {
+    //draw both end points, and keep going until x and y have both arrived
+    while(1) {
         DrawPixel(x0, y0 , colored);
-        if (2 * err >= dy) {     
+        if ((x0 == x1) && (y0 == y1)) break;
+        e2 = 2 * err;
+        if (e2 >= dy) {
             err += dy;
             x0 += sx;
         }
-        if (2 * err <= dx) {
-            err += dx; 
+        if (e2 <= dx) {
+            err += dx;
             y0 += sy;
         }
     }
