@@ -6,6 +6,7 @@
 
 #include <Arduino.h>
 #include <esp_sleep.h>
+#include <esp_timer.h>
 #include <SPI.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -94,19 +95,18 @@ bool ConnectWiFi(void)
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false); //modem sleep stalls large downloads, we're only awake briefly anyway
     WiFi.begin(SSID, PWD);
-    Serial.print("Connecting to WiFi");
+    DBG("Connecting to WiFi");
     while (WiFi.status()!=WL_CONNECTED)
     {
         if (millis()-start>WIFI_TIMEOUT_MS)
         {
-            Serial.println(" timeout");
+            DBG(" timeout\r\n");
             return false;
         }
-        Serial.print(".");
+        DBG(".");
         delay(250);
     }
-    Serial.print(" connected, IP ");
-    Serial.println(WiFi.localIP());
+    DBG(" connected, IP %s\r\n", WiFi.localIP().toString().c_str());
     return true;
 }
 
@@ -120,7 +120,7 @@ void GetFetchTime(void)
 
     fetchtime[0]=0;
     if (getLocalTime(&t, 5000)) strftime(fetchtime, sizeof(fetchtime), "%a %H:%M", &t);
-    else Serial.println("NTP time sync failed");
+    else DBG("NTP time sync failed\r\n");
 }
 
 // ----------------------------------------------------------------------------
@@ -188,7 +188,7 @@ int FetchHeadlines(void)
     code=http.GET();
     if (code!=HTTP_CODE_OK)
     {
-        Serial.printf("HTTP GET failed: %d\r\n", code);
+        DBG("HTTP GET failed: %d\r\n", code);
         http.end();
         return 0;
     }
@@ -208,7 +208,7 @@ int FetchHeadlines(void)
         if (!t.endsWith("</title>")) break;
         t.remove(t.length()-8);
         CleanTitle(t, headlines[count], TITLE_LEN);
-        Serial.printf("%d: %s\r\n", count+1, headlines[count]);
+        DBG("%d: %s\r\n", count+1, headlines[count]);
         count++;
     }
     http.end();
@@ -236,7 +236,7 @@ bool GetJson(const char *url, JsonDocument &doc, JsonDocument *filter=NULL)
     code=http.GET();
     if (code!=HTTP_CODE_OK)
     {
-        Serial.printf("HTTP GET %s failed: %d\r\n", url, code);
+        DBG("HTTP GET %s failed: %d\r\n", url, code);
         http.end();
         return false;
     }
@@ -246,7 +246,7 @@ bool GetJson(const char *url, JsonDocument &doc, JsonDocument *filter=NULL)
     http.end();
     if (filter) err=deserializeJson(doc, body, DeserializationOption::Filter(*filter));
     else err=deserializeJson(doc, body);
-    if (err) Serial.printf("JSON error: %s (got %u of %d bytes)\r\n", err.c_str(), body.length(), expected);
+    if (err) DBG("JSON error: %s (got %u of %d bytes)\r\n", err.c_str(), body.length(), expected);
     return !err;
 }
 
@@ -273,7 +273,7 @@ bool FetchHeating(void)
     strlcpy(heating.state, state["state"]["value"] | "--", sizeof(heating.state));
     heating.state[0]=toupper(heating.state[0]);
     heating.ok=true;
-    Serial.printf("Heating: room %.1fC, HW %.1fC, %s, %.2fbar\r\n", heating.room, heating.hw, heating.state, heating.press);
+    DBG("Heating: room %.1fC, HW %.1fC, %s, %.2fbar\r\n", heating.room, heating.hw, heating.state, heating.press);
     return true;
 }
 
@@ -355,9 +355,9 @@ bool FetchWeather(void)
     weather.rain=max(rain[0] | 0, rain[1] | 0); //next 60 mins spans this hour and the next
     weather.raintype=RainType(max(code[0] | 0, code[1] | 0)); //higher code is the worse weather
     weather.ok=true;
-    Serial.printf("%s: %.1fC (%.0f-%.0f), %.0fmph, %.0fhPa, %s", weather.place, weather.temp, weather.tmin, weather.tmax, weather.wind, weather.pressure, weather.raintype);
-    if (strcmp(weather.raintype, "No rain")!=0) Serial.printf(" %d%%", weather.rain);
-    Serial.println();
+    DBG("%s: %.1fC (%.0f-%.0f), %.0fmph, %.0fhPa, %s", weather.place, weather.temp, weather.tmin, weather.tmax, weather.wind, weather.pressure, weather.raintype);
+    if (strcmp(weather.raintype, "No rain")!=0) DBG(" %d%%", weather.rain);
+    DBG("\r\n");
     return true;
 }
 
@@ -488,7 +488,7 @@ void ReadBattery(void)
     mv=mv*2/16;
     battusb=(mv>BATT_USB_MV);
     battpct=constrain(((int)mv-BATT_EMPTY_MV)*100/(BATT_FULL_MV-BATT_EMPTY_MV), 0, 100);
-    Serial.printf("Battery %umV, %d%%\r\n", (unsigned int)mv, battpct);
+    DBG("Battery %umV, %d%%\r\n", (unsigned int)mv, battpct);
 }
 
 //zigzag lightning bolt through the battery body at x,y, shifted dx to thicken it
@@ -676,8 +676,12 @@ void Sleep(uint64_t us)
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     epd.sleep();
-    Serial.printf("Sleeping for %u mins\r\n", (unsigned int)(us/60000000ULL));
-    Serial.flush();
+    DBG("Sleeping for %u mins\r\n", (unsigned int)(us/60000000ULL));
+    //not Serial.flush(): on core 2.0.6 USB CDC it waits forever when no host is reading (on battery),
+    //so the board never got to sleep and never refreshed again. A short delay lets a connected host drain it.
+#ifdef DEBUG
+    delay(100);
+#endif
 #ifdef LILIGO
     //park the display pins so nothing floats or back-powers the panel, held through sleep
     SPI.endTransaction();       //IfInit leaves a transaction open, which holds the bus lock SPI.end() waits for
@@ -698,21 +702,51 @@ void Sleep(uint64_t us)
 }
 
 // ----------------------------------------------------------------------------
+// Watchdog: if a wake cycle hangs anywhere (network, display busy, serial) go to
+// sleep anyway so the next refresh still happens. Runs in the high priority
+// esp_timer task, so it preempts a stuck setup().
+// ----------------------------------------------------------------------------
+
+#define WATCHDOG_US     (3ULL*60*1000000)   //longest a wake cycle may take
+
+void WatchdogExpired(void *arg)
+{
+#ifdef LILIGO
+    digitalWrite(PWR_PIN, LOW); //cut panel power, same as a normal sleep
+    gpio_hold_en((gpio_num_t)PWR_PIN);
+    gpio_deep_sleep_hold_en();
+#endif
+    esp_sleep_enable_timer_wakeup(RETRY_US);
+    esp_deep_sleep_start();
+}
+
+void StartWatchdog(void)
+{
+    static esp_timer_handle_t timer;
+    const esp_timer_create_args_t args={.callback=WatchdogExpired, .arg=NULL, .dispatch_method=ESP_TIMER_TASK, .name="sleepwd"};
+
+    if (esp_timer_create(&args, &timer)==ESP_OK) esp_timer_start_once(timer, WATCHDOG_US);
+}
+
+// ----------------------------------------------------------------------------
 // Initialization
 // ----------------------------------------------------------------------------
 
 void setup() {
     int count=0;
 
+    StartWatchdog();
+#ifdef DEBUG
     Serial.begin(115200);
     delay(2000); // give native USB CDC time to re-enumerate so boot output is not lost
-    Serial.printf("-BOOT- reset %d, wake %d\r\n", (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
+#endif
+    DBG("-BOOT- reset %d, wake %d\r\n", (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
 #ifdef LILIGO
     ReadBattery();
 #endif
 
     if (epd.Init() != 0) {
-        Serial.println("e-Paper init failed");
+        DBG("e-Paper init failed\r\n");
         Sleep(RETRY_US);
     }
     SetRotate(ROTATE_90);

@@ -15,3 +15,13 @@
     #define SCK 9
     #define MOSI 21
 #endif
+
+// Debug output over USB serial: comment out DEBUG to remove it all, and the
+// boot delay that waits for USB, so each wake is shorter and uses less battery
+//#define DEBUG 1
+
+#ifdef DEBUG
+    #define DBG(...)    Serial.printf(__VA_ARGS__)
+#else
+    #define DBG(...)    do {} while (0)
+#endif
